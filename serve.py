@@ -8,6 +8,7 @@ import json
 import logging
 import multiprocessing
 import os
+import re
 import shutil
 import uuid
 import wave
@@ -16,6 +17,33 @@ from gentle.util.paths import get_resource, get_datadir
 from gentle.util.cyst import Insist
 
 import gentle
+
+YOUTUBE_ID = re.compile(r'[A-Za-z0-9_-]{11}')
+
+
+def write_alignment_page(outdir, youtube_id, output=None):
+    with open(get_resource('www/view_alignment.html'), encoding='utf-8') as template:
+        html = template.read()
+
+    # Replace the player marker first: the transcript can contain the marker itself.
+    html = html.replace('var YOUTUBE_ID;', 'var YOUTUBE_ID=%s;' % json.dumps(youtube_id), 1)
+    if output is not None:
+        # Keep the inline JSON inside the script element, without altering align.json.
+        inline = output.to_json().translate(str.maketrans({
+            '<': r'\u003c', '>': r'\u003e', '&': r'\u0026',
+            '\u2028': r'\u2028', '\u2029': r'\u2029',
+        }))
+        html = html.replace('var INLINE_JSON;', 'var INLINE_JSON=%s;' % inline, 1)
+
+    with open(os.path.join(outdir, 'index.html'), 'w', encoding='utf-8') as page:
+        page.write(html)
+
+
+def bad_request(req, message):
+    req.setResponseCode(400)
+    req.setHeader(b'Content-Type', b'text/plain; charset=utf-8')
+    return message.encode('utf-8')
+
 
 class TranscriptionStatus(Resource):
     def __init__(self, status_dict):
@@ -49,7 +77,7 @@ class Transcriber():
             uid = uuid.uuid4().hex[:8]
         return uid
 
-    def transcribe(self, uid, transcript, audio, async_mode, **kwargs):
+    def transcribe(self, uid, transcript, audio, async_mode, youtube_id=None, **kwargs):
 
         status = self.get_status(uid)
 
@@ -110,10 +138,7 @@ class Transcriber():
         with open(os.path.join(outdir, 'align.csv'), 'w') as csvfile:
             csvfile.write(output.to_csv())
 
-        # Inline the alignment into the index.html file.
-        htmltxt = open(get_resource('www/view_alignment.html')).read()
-        htmltxt = htmltxt.replace("var INLINE_JSON;", "var INLINE_JSON=%s;" % (output.to_json()));
-        open(os.path.join(outdir, 'index.html'), 'w').write(htmltxt)
+        write_alignment_page(outdir, youtube_id, output)
 
         status['status'] = 'OK'
 
@@ -138,10 +163,19 @@ class TranscriptionsController(Resource):
         return trans_ctrl
 
     def render_POST(self, req):
-        uid = self.transcriber.next_id()
+        youtube_id = None
+        if b'youtube_id' in req.args:
+            ids = req.args[b'youtube_id']
+            youtube_id = ids[0].decode('ascii', 'replace') if len(ids) == 1 else ''
+            if not YOUTUBE_ID.fullmatch(youtube_id):
+                return bad_request(req, 'Expected a single 11-character YouTube video ID.')
 
+        uploads = req.args.get(b'audio', [])
+        if len(uploads) != 1 or not uploads[0]:
+            return bad_request(req, 'Upload one non-empty local media file.')
+        audio = uploads[0]
         tran = req.args.get(b'transcript', [b''])[0].decode()
-        audio = req.args[b'audio'][0]
+        uid = self.transcriber.next_id()
 
         disfluency = True if b'disfluency' in req.args else False
         conservative = True if b'conservative' in req.args else False
@@ -159,13 +193,12 @@ class TranscriptionsController(Resource):
         outdir = os.path.join(self.transcriber.data_dir, 'transcriptions', uid)
         os.makedirs(outdir)
 
-        # Copy over the HTML
-        shutil.copy(get_resource('www/view_alignment.html'), os.path.join(outdir, 'index.html'))
+        write_alignment_page(outdir, youtube_id)
 
         result_promise = threads.deferToThreadPool(
             reactor, reactor.getThreadPool(),
             self.transcriber.transcribe,
-            uid, tran, audio, async_mode, **kwargs)
+            uid, tran, audio, async_mode, youtube_id=youtube_id, **kwargs)
 
         if not async_mode:
             def write_result(result):
