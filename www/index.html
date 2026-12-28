@@ -3,8 +3,13 @@
     <meta charset="utf-8" />
     <style>
       body {font-family: sans-serif; padding-top: 70px; }
-      textarea { width: 500px; height: 20em; }
+      textarea, #youtube-options { width: 500px; max-width: 100%; box-sizing: border-box; }
+      textarea { height: 20em; }
       input, textarea { margin: 1em 0; }
+      #youtube-options { margin: 0 0 1em; min-width: 0; border: 1px solid #bbb; }
+      #youtube-options input { margin: 0.5em 0; max-width: 100%; }
+      #youtube-url { width: 100%; padding: 0.4em; }
+      #youtube-status { margin-top: 0.4em; overflow-wrap: anywhere; }
       #header {
           position: fixed;
           top: 0;
@@ -44,7 +49,7 @@
         padding: 10px 30px;
         cursor: pointer;
       }
-      #alignment-flags {
+      .alignment-flag {
         background: #CCC;
         border: 0;
         font-size: 18px;
@@ -63,16 +68,125 @@
     <div id="header">
       <h1 class="home"><a href="/">Gentle</a></h1>
     </div>
-    <form action="/transcriptions" method="POST" enctype="multipart/form-data">
-      Audio:<br>
-      <input type=file name=audio><br>
-      <br>
-      Transcript:<br>
-      <textarea name="transcript"></textarea><br>
-      <input id=alignment-flags name=conservative type=checkbox> Conservative<br>
-      <input id=alignment-flags name=disfluency type=checkbox> Include disfluencies<br>
+    <form id="align-form" action="/transcriptions" method="POST" enctype="multipart/form-data" rel="noopener">
+      <label for="audio">Audio:</label><br>
+      <input id="audio" type="file" name="audio" required><br>
+      <fieldset id="youtube-options" hidden>
+        <legend>YouTube playback (optional)</legend>
+        <label for="youtube-url">YouTube URL</label>
+        <input id="youtube-url" type="url" placeholder="https://www.youtube.com/watch?v=…"
+               aria-describedby="youtube-help" autocomplete="off">
+        <small id="youtube-help">Use a local copy you have permission to share with Gentle.
+          The link sets the player on the result page. Gentle does not download the video.</small><br>
+        <label><input id="match-files" type="checkbox"> Match a file by video ID instead of using Audio above</label>
+        <div id="file-list" hidden>
+          <label for="youtube-files">Choose local media files</label><br>
+          <input id="youtube-files" type="file" multiple accept="audio/*,video/*,.mkv,.avi,.opus"
+                 aria-describedby="file-help youtube-status"><br>
+          <small id="file-help">Use names like VIDEOID.mp3 or Title [VIDEOID].mkv.
+            Only the matching file is uploaded. Results open in a new tab so you can reuse this selection.</small>
+        </div>
+        <div id="youtube-status" role="status"></div>
+      </fieldset>
+      <label for="transcript">Transcript:</label><br>
+      <textarea id="transcript" name="transcript"></textarea><br>
+      <label><input class="alignment-flag" name=conservative type=checkbox> Conservative</label><br>
+      <label><input class="alignment-flag" name=disfluency type=checkbox> Include disfluencies</label><br>
       <input id="align-button" type=submit value=Align>
     </form>
+    <script>
+    (function () {
+      // Older browsers keep the ordinary file upload.
+      if (!window.FormDataEvent) return;
+
+      var form = document.getElementById('align-form');
+      var audio = document.getElementById('audio');
+      var link = document.getElementById('youtube-url');
+      var match = document.getElementById('match-files');
+      var files = document.getElementById('youtube-files');
+      var status = document.getElementById('youtube-status');
+
+      function videoId(value) {
+        if (!/^https:\/\/[a-z0-9.-]+(:443)?\//i.test(value) || /[\\\s]/.test(value)) return null;
+        var url;
+        try { url = new URL(value); } catch (e) { return null; }
+        if (url.username || url.password || url.port) return null;
+
+        var id;
+        var values = url.searchParams.getAll('v');
+        var youtube = /^(www\.|m\.|music\.)?youtube\.com$/.test(url.hostname);
+        if (youtube && /^\/watch\/?$/.test(url.pathname)) {
+          if (values.length !== 1) return null;
+          id = values[0];
+        } else {
+          if (values.length) return null;
+          var path;
+          if (/^(www\.)?youtu\.be$/.test(url.hostname)) {
+            path = /^\/([^/]+)\/?$/.exec(url.pathname);
+          } else if (youtube) {
+            path = /^\/(?:embed|live|shorts)\/([^/]+)\/?$/.exec(url.pathname);
+          } else if (/^(www\.)?youtube-nocookie\.com$/.test(url.hostname)) {
+            path = /^\/embed\/([^/]+)\/?$/.exec(url.pathname);
+          }
+          if (!path) return null;
+          id = path[1];
+        }
+        return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+      }
+
+      function matchesVideo(file, id) {
+        // Some platforms don't supply a media MIME type for containers such as MKV.
+        var media = /^(audio|video)\//.test(file.type) ||
+          /\.(aac|aif|aiff|avi|flac|m4a|m4v|mka|mkv|mov|mp3|mp4|mpeg|mpg|ogg|ogv|opus|wav|webm|wma|wmv)$/i.test(file.name);
+        var dot = file.name.lastIndexOf('.');
+        var stem = file.name.slice(0, dot);
+        return media && dot > 0 && dot < file.name.length - 1 &&
+          (stem === id || stem.endsWith('[' + id + ']'));
+      }
+
+      function update() {
+        form.target = match.checked ? '_blank' : '_self';
+        audio.disabled = match.checked;
+        link.required = match.checked;
+        files.disabled = !match.checked;
+        document.getElementById('file-list').hidden = !match.checked;
+        var value = link.value.trim();
+        var id = videoId(value);
+        var urlError = (value || match.checked) && !id ? 'Enter a valid HTTPS YouTube video URL.' : '';
+        var fileError = '';
+        var selected;
+        if (id && match.checked) {
+          var matches = Array.from(files.files).filter(function (file) { return matchesVideo(file, id); });
+          if (!matches.length) fileError = 'Choose a local media file matching ' + id + '.';
+          else if (matches.length > 1) fileError = 'Several files match ' + id + '. Choose only one of them.';
+          else if (!matches[0].size) fileError = 'The matching file is empty.';
+          else selected = matches[0];
+        }
+        link.setCustomValidity(urlError);
+        files.setCustomValidity(fileError);
+        status.textContent = urlError || fileError || (selected ? 'Will upload ' + selected.name : '');
+        return { id: id, file: selected };
+      }
+
+      link.addEventListener('input', update);
+      link.addEventListener('change', update);
+      match.addEventListener('change', update);
+      files.addEventListener('change', update);
+      window.addEventListener('pageshow', update);
+      form.addEventListener('submit', function (event) {
+        update();
+        if (!form.reportValidity()) event.preventDefault();
+      });
+      // Neither the URL nor the multi-file picker has a name. Keep native multipart submission.
+      form.addEventListener('formdata', function (event) {
+        var choice = update();
+        if (choice.id) event.formData.set('youtube_id', choice.id);
+        if (choice.file) event.formData.set('audio', choice.file);
+      });
+      document.getElementById('youtube-options').hidden = false;
+      update();
+    })();
+    </script>
     <div id="footer">
       <a href="https://rmozone.com/gentle">Gentle</a> is free software released under the <a href="https://opensource.org/licenses/MIT">MIT license</a>. <a href="https://rmozone.com/gentle">Homepage</a> | <a href="https://github.com/lowerquality/gentle">Source code</a>.
     </div>

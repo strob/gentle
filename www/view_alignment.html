@@ -1,12 +1,14 @@
 <html>
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <style>
 html, body {
     margin: 0;
     padding: 0;
 }
 #header {
+    z-index: 2;
     position: fixed;
     top: 0;
     left: 0;
@@ -99,6 +101,8 @@ html, body {
 .phones {
     position: absolute;
     color: #333;
+    white-space: nowrap;
+    pointer-events: none;
 }
 .phones .phone {
     margin-right: 5px;
@@ -117,14 +121,61 @@ html, body {
   font-family: Helvetica, sans-serif;
   padding: 10px;
 }
+#video {
+    margin: 70px 15px 0;
+    font: 14px/1.5 Helvetica, sans-serif;
+}
+#video a, #video button {
+    margin-right: 8px;
+}
+#video iframe {
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    height: auto;
+    min-width: 200px;
+    min-height: 200px;
+    margin-top: 8px;
+}
+.with-video .success {
+    cursor: pointer;
+}
+@media (min-width: 850px) {
+    #video {
+        position: fixed;
+        top: 0;
+        width: 44%;
+        max-height: calc(100vh - 80px);
+        overflow: auto;
+    }
+    .with-video #transcript, .with-video #footer {
+        margin-left: 48%;
+    }
+}
+@media (max-width: 849px) {
+    .with-video #header {
+        position: static;
+        height: auto;
+        overflow: auto;
+    }
+    #video, .with-video #transcript {
+        margin-top: 15px;
+    }
+}
     </style>
   </head>
   <body>
     <div id="header">
       <h1 class="home"><a href="/">Gentle</a></h1>
-      <audio id="audio" src="a.wav" controls="true"></audio>
-      <img src="/preloader.gif" id="preloader" alt="loading...">
-      <span id="downloads"> </div>
+      <audio id="audio" controls="true"></audio>
+      <img id="preloader" alt="loading...">
+      <span id="downloads"></span>
+    </div>
+    <div id="video" hidden>
+      <button id="load-video" type="button">Load YouTube video</button>
+      <a id="watch-video" target="_blank" rel="noopener">Watch on YouTube</a>
+      <span id="video-hint" role="status">Loading the video or selecting a word connects to YouTube.</span>
+      <div id="youtube-player"></div>
     </div>
     <div id="transcript"></div>
     <div id="footer">
@@ -148,10 +199,89 @@ function get_json(url, cb) {
 }
 
 var $a = document.getElementById("audio");
+var player, playerReady = false, pendingTime = null;
+var $video = document.getElementById("video");
+var $load = document.getElementById("load-video");
+var $watch = document.getElementById("watch-video");
+var $hint = document.getElementById("video-hint");
+
+function setupVideo() {
+    $a.remove();
+    document.body.classList.add("with-video");
+    $video.hidden = false;
+    $watch.href = "https://www.youtube.com/watch?v=" + YOUTUBE_ID;
+    if (location.protocol !== "https:" && location.protocol !== "http:") {
+        $load.hidden = true;
+        $hint.textContent = "Serve this page over HTTP or HTTPS to embed the player.";
+    }
+    $load.onclick = loadVideo;
+}
+
+function loadVideo() {
+    if ($load.disabled || $load.hidden) return;
+    $load.disabled = true;
+    $hint.textContent = "Loading YouTube…";
+
+    function failed() {
+        playerReady = false;
+        $load.hidden = true;
+        $hint.textContent = "If playback is unavailable, use the YouTube link.";
+    }
+    function createPlayer() {
+        player = new YT.Player("youtube-player", {
+            videoId: YOUTUBE_ID,
+            width: "100%",
+            height: "100%",
+            playerVars: { origin: location.origin, playsinline: 1 },
+            events: {
+                onReady: function(event) {
+                    player = event.target;
+                    playerReady = true;
+                    $load.hidden = true;
+                    $hint.textContent = "";
+                    if (pendingTime !== null) playAt(pendingTime);
+                },
+                onAutoplayBlocked: function() {
+                    $hint.textContent = "Press Play in the video to continue.";
+                },
+                onError: failed
+            }
+        });
+    }
+    if (window.YT && window.YT.Player) {
+        createPlayer();
+    } else {
+        window.onYouTubeIframeAPIReady = createPlayer;
+        var script = document.createElement("script");
+        script.src = "https://www.youtube.com/iframe_api";
+        script.onerror = failed;
+        document.head.appendChild(script);
+    }
+}
+
+function playAt(time) {
+    if (!YOUTUBE_ID) {
+        $a.currentTime = time;
+        $a.play();
+        return;
+    }
+    $watch.href = "https://www.youtube.com/watch?v=" + YOUTUBE_ID + "&t=" + Math.floor(time);
+    if (!playerReady) {
+        pendingTime = time;
+        loadVideo();
+        return;
+    }
+    pendingTime = null;
+    player.seekTo(time, true);
+    player.playVideo();
+}
+
 window.onkeydown = function(ev) {
-    if(ev.keyCode == 32) {
+    if(ev.keyCode == 32 && ev.target == document.body) {
         ev.preventDefault();
-        $a.pause();
+        pendingTime = null;
+        if (playerReady) player.pauseVideo();
+        else if (!YOUTUBE_ID) $a.pause();
     }
 }
 
@@ -173,13 +303,6 @@ function render_phones(wd) {
     $phones.innerHTML = "";
     $active_phone = null;
 
-    $phones.style.top = wd.$div.offsetTop + 18;
-    $phones.style.left = wd.$div.offsetLeft;
-
-    var dur = wd.end - wd.start;
-
-    var start_x = wd.$div.offsetLeft;
-    
     wd.phones
         .forEach(function(ph){
             var $p = document.createElement("span");
@@ -190,9 +313,22 @@ function render_phones(wd) {
             cur_phones$.push($p);
         });
 
-    var offsetToCenter = (wd.$div.offsetWidth - $phones.offsetWidth) / 2;
-    $phones.style.left = wd.$div.offsetLeft + offsetToCenter;
+    positionPhones(wd);
 }
+
+// A responsive video can move the transcript even while playback is paused.
+function positionPhones(wd) {
+    if (!wd || !wd.$div) return;
+    var word = wd.$div;
+    var left = word.offsetLeft + (word.offsetWidth - $phones.offsetWidth) / 2;
+    $phones.style.left = Math.max(0, Math.min(left, window.innerWidth - $phones.offsetWidth)) + "px";
+    $phones.style.top = word.offsetTop + 18 + "px";
+}
+window.addEventListener("resize", function() { positionPhones(cur_wd); });
+if (window.ResizeObserver) {
+    new ResizeObserver(function() { positionPhones(cur_wd); }).observe($video);
+}
+
 function highlight_phone(t) {
     if(!cur_wd) {
         $phones.innerHTML = "";
@@ -208,7 +344,7 @@ function highlight_phone(t) {
         cur_t += ph.duration;
     });
 
-    if(hit) {
+    if(hit !== undefined) {
         var $ph = cur_phones$[hit];
         if($ph != $active_phone) {
             if($active_phone) {
@@ -223,7 +359,7 @@ function highlight_phone(t) {
 }
 
 function highlight_word() {
-    var t = $a.currentTime;
+    var t = playerReady ? player.getCurrentTime() : $a.currentTime;
     // XXX: O(N); use binary search
     var hits = wds.filter(function(x) {
         return (t - x.start) > 0.01 && (x.end - t) > 0.01;
@@ -281,14 +417,19 @@ function render(ret) {
         wd.$div = $wd;
         if(wd.start !== undefined) {
             $wd.className = 'success';
+            $wd.onclick = function() {
+                if (document.activeElement === $wd) $wd.blur();
+                playAt(wd.start);
+            };
+            $wd.setAttribute("role", "button");
+            $wd.tabIndex = 0;
+            $wd.onkeydown = function(event) {
+                if (event.key == "Enter" || event.key == " ") {
+                    event.preventDefault();
+                    playAt(wd.start);
+                }
+            };
         }
-        $wd.onclick = function() {
-            if(wd.start !== undefined) {
-                console.log(wd.start);
-                $a.currentTime = wd.start;
-                $a.play();
-            }
-        };
         $trans.appendChild($wd);
         currentOffset = wd.endOffset;
     });
@@ -301,12 +442,28 @@ function render(ret) {
 
 function show_downloads() {
     var $d = document.getElementById("downloads");
-    $d.textContent = "Download as: ";
+    if (YOUTUBE_ID) {
+        // A copied HTML file has no accompanying audio or API endpoints.
+        var here = location.pathname;
+        if (!/^\/transcriptions\/[a-f0-9]{8}\/(index\.html)?$/.test(here) || location.protocol == "file:") {
+            document.getElementById("header").hidden = true;
+            return;
+        }
+        var html = document.createElement("a");
+        html.href = "index.html";
+        html.download = "gentle-" + YOUTUBE_ID + ".html";
+        html.textContent = "HTML";
+        html.className = "download";
+        html.title = "Transcript and video reference only";
+        $d.appendChild(html);
+    } else {
+        $d.textContent = "Download as: ";
+    }
     var uid = window.location.pathname.split("/")[2];
     // Name, path, title, inhibit-on-file:///
     [["CSV", "align.csv", "Word alignment CSV"],
      ["JSON", "align.json", "JSON word/phoneme alignment data"],
-     ["Zip", "/zip/" + uid + ".zip", "Standalone zipfile", true]]
+     [YOUTUBE_ID ? "Zip (includes audio)" : "Zip", "/zip/" + uid + ".zip", "Standalone zipfile", true]]
         .forEach(function(x) {
             var $a = document.createElement("a");
             $a.className = "download";
@@ -366,11 +523,14 @@ function update() {
     if(INLINE_JSON) {
         // We want this to work from file:/// domains, so we provide a
         // mechanism for inlining the alignment data.
+        if (YOUTUBE_ID) setupVideo();
+        else $a.src = "a.wav";
         render(INLINE_JSON);
         show_downloads();
     }
     else  {
 	// Show the status
+        if (!$preloader.src) $preloader.src = "/preloader.gif";
         get_json('status.json', function(ret) {
 	    $a.style.visibility = 'hidden';
             if (ret.status == 'ERROR') {
@@ -399,6 +559,7 @@ function update() {
     }
 }
 
+var YOUTUBE_ID;
 var INLINE_JSON;
 
 update();
